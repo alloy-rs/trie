@@ -15,7 +15,8 @@ use nybbles::Nibbles;
 /// The expected node value can be either [Some] if it's expected to be present
 /// in the tree or [None] if this is an exclusion proof.
 ///
-/// Proof nodes that are already encoded in place in a verified parent node are ignored.
+/// Proof nodes on the key's path that are already encoded in place in a verified parent node are
+/// ignored, in path order and at most once each.
 pub fn verify_proof<'a, I>(
     root: B256,
     key: Nibbles,
@@ -46,14 +47,20 @@ where
 
     let mut walked_path = Nibbles::new();
     let mut last_decoded_node = Some(NodeDecodingResult::Node(RlpNode::word_rlp(&root)));
-    // Nodes encoded in place in a verified parent, which proofs may also list separately.
+    // Nodes on the key's path encoded in place in a verified parent, which proofs may also list
+    // separately, in order and at most once each. Nodes before `next_embedded` can no longer be
+    // matched.
     let mut embedded: Vec<RlpNode> = Vec::new();
+    let mut next_embedded = 0;
     for node in proof {
         // Check if the node that we just decoded (or root node, if we just started) matches
         // the expected node from the proof.
         let expected_node = last_decoded_node.as_ref().and_then(NodeDecodingResult::as_node);
         if Some(RlpNode::from_rlp(node).as_slice()) != expected_node {
-            if embedded.iter().any(|e| e.as_slice() == node.as_ref()) {
+            if let Some(i) =
+                embedded[next_embedded..].iter().position(|e| e.as_slice() == node.as_ref())
+            {
+                next_embedded += i + 1;
                 continue;
             }
             let got = Some(Bytes::copy_from_slice(node));
@@ -162,7 +169,9 @@ fn process_trie_node(
                 Some(NodeDecodingResult::Node(extension.child))
             } else {
                 let child = TrieNode::decode(&mut &extension.child[..])?;
-                embedded.push(extension.child);
+                if key.starts_with(walked_path) {
+                    embedded.push(extension.child);
+                }
                 process_trie_node(child, walked_path, key, embedded)?
             }
         }
@@ -195,7 +204,9 @@ fn process_branch(
                     } else {
                         // This node is encoded in-place.
                         let decoded = TrieNode::decode(&mut &child[..])?;
-                        embedded.push(child);
+                        if key.starts_with(walked_path) {
+                            embedded.push(child);
+                        }
                         match decoded {
                             TrieNode::Branch(child_branch) => {
                                 // An in-place branch node can only have direct, also in-place
@@ -215,7 +226,9 @@ fn process_branch(
                                 // would be a leaf node, not an extension node), the child must be a
                                 // branch node encoded in-place.
                                 let decoded = TrieNode::decode(&mut &child_extension.child[..])?;
-                                embedded.push(child_extension.child);
+                                if key.starts_with(walked_path) {
+                                    embedded.push(child_extension.child);
+                                }
                                 match decoded {
                                     TrieNode::Branch(extension_child_branch) => {
                                         return process_branch(
@@ -738,7 +751,7 @@ mod tests {
             hashed_leaf.clone(),
         ];
         let target = Nibbles::from_nibbles([0, 4, 0, 3]);
-        let (root, mut proof) = build(&leaves, target);
+        let (root, proof) = build(&leaves, target);
         assert_eq!(proof.last().unwrap().as_ref(), hex!("c482200362"));
         assert_eq!(verify_proof(root, target, Some(vec![0x62]), &proof), Ok(()));
 
@@ -746,12 +759,16 @@ mod tests {
         let (absent_root, absent_proof) = build(&leaves, absent);
         assert_eq!(verify_proof(absent_root, absent, None, &absent_proof), Ok(()));
 
-        // A short node that is not encoded in a verified parent is still rejected.
-        proof.push(Bytes::from_static(&hex!("c482200363")));
-        assert!(matches!(
-            verify_proof(root, target, Some(vec![0x62]), &proof),
-            Err(ProofVerificationError::ValueMismatch { .. })
-        ));
+        // A short node that is not encoded in a verified parent, or a repeated in-place node, is
+        // still rejected.
+        for extra in [Bytes::from_static(&hex!("c482200363")), proof[2].clone()] {
+            let mut proof = proof.clone();
+            proof.push(extra);
+            assert!(matches!(
+                verify_proof(root, target, Some(vec![0x62]), &proof),
+                Err(ProofVerificationError::ValueMismatch { .. })
+            ));
+        }
 
         // The extension at `01`, its branch at `010` and leaf `0103` are all encoded in place
         // and also retained on their own.
@@ -765,6 +782,23 @@ mod tests {
         assert_eq!(proof.len(), 5);
         assert_eq!(verify_proof(root, target, Some(vec![0x01]), &proof), Ok(()));
 
+        // In-place nodes listed out of order are rejected.
+        let mut reordered = proof.clone();
+        reordered.swap(3, 4);
+        assert!(verify_proof(root, target, Some(vec![0x01]), &reordered).is_err());
+
+        // Key `0113` diverges from the extension at `01`, so its proof ends there and does not
+        // accept the nodes below it.
+        let absent = Nibbles::from_nibbles([0, 1, 1, 3]);
+        let (absent_root, absent_proof) = build(&leaves, absent);
+        assert_eq!(absent_proof.len(), 3);
+        assert_eq!(verify_proof(absent_root, absent, None, &absent_proof), Ok(()));
+        for extra in &proof[3..] {
+            let mut absent_proof = absent_proof.clone();
+            absent_proof.push(extra.clone());
+            assert!(verify_proof(absent_root, absent, None, &absent_proof).is_err());
+        }
+
         // A hashed root extension whose branch and leaf are encoded in place.
         let mut first = [0; 32];
         first[31] = 1;
@@ -775,6 +809,16 @@ mod tests {
         let (root, proof) = build(&leaves, target);
         assert_eq!(proof.len(), 3);
         assert_eq!(verify_proof(root, target, Some(vec![0x01]), &proof), Ok(()));
+
+        let absent = Nibbles::unpack([0x11; 32]);
+        let (absent_root, absent_proof) = build(&leaves, absent);
+        assert_eq!(absent_proof.len(), 1);
+        assert_eq!(verify_proof(absent_root, absent, None, &absent_proof), Ok(()));
+        for extra in &proof[1..] {
+            let mut absent_proof = absent_proof.clone();
+            absent_proof.push(extra.clone());
+            assert!(verify_proof(absent_root, absent, None, &absent_proof).is_err());
+        }
     }
 
     /// Truncated proof must not be accepted as valid exclusion proof. Verifies that an incomplete
