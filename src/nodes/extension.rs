@@ -5,6 +5,16 @@ use core::fmt;
 
 #[allow(unused_imports)]
 use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
+use {
+    crate::verus::{
+        mpt::*,
+        rlp::{
+            BufMutSpec, EncodableSpecImpl, axiom_nibbles, axiom_slice_len, nibbles, rlp_node_bytes,
+        },
+    },
+    vstd::prelude::*,
+};
 
 /// An extension node in an Ethereum Merkle Patricia Trie.
 ///
@@ -85,6 +95,7 @@ impl ExtensionNode {
 }
 
 /// Reference to the extension node. See [ExtensionNode] from more information.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct ExtensionNodeRef<'a> {
     /// The key for this extension node.
     pub key: &'a Nibbles,
@@ -101,6 +112,18 @@ impl fmt::Debug for ExtensionNodeRef<'_> {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl EncodableSpecImpl for ExtensionNodeRef<'_> {
+    open spec fn encoding(&self) -> Seq<u8> {
+        extension_rlp(nibbles(*self.key), self.child@)
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Encodable for ExtensionNodeRef<'_> {
     #[inline]
     fn encode(&self, out: &mut dyn BufMut) {
@@ -108,15 +131,26 @@ impl Encodable for ExtensionNodeRef<'_> {
         encode_path_leaf(self.key, false).as_slice().encode(out);
         // Pointer to the child is already RLP encoded.
         out.put_slice(self.child);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert((*final(out)).written() =~= (*old(out)).written() + extension_rlp(
+                nibbles(*self.key), self.child@,
+            ));
+        }
     }
 
     #[inline]
     fn length(&self) -> usize {
         let payload_length = self.rlp_payload_length();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_rlp_header_len(0xc0, payload_length as nat);
+        }
         payload_length + length_of_length(payload_length)
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a> ExtensionNodeRef<'a> {
     /// Creates a new extension node with the given key and a pointer to the child.
     #[inline]
@@ -126,6 +160,11 @@ impl<'a> ExtensionNodeRef<'a> {
 
     /// RLP-encodes the node and returns either `rlp(node)` or `rlp(keccak(rlp(node)))`.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            final(rlp)@ == old(rlp)@ + extension_rlp(nibbles(*self.key), self.child@),
+            rlp_node_bytes(r) == node_ref(final(rlp)@),
+    ))]
     pub fn rlp(&self, rlp: &mut Vec<u8>) -> RlpNode {
         self.encode(rlp);
         RlpNode::from_rlp(rlp)
@@ -133,7 +172,17 @@ impl<'a> ExtensionNodeRef<'a> {
 
     /// Returns the length of RLP encoded fields of extension node.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == (rlp_string(hex_prefix(nibbles(*self.key), false)) + self.child@).len(),
+            r <= isize::MAX + 64,
+    ))]
     const fn rlp_payload_length(&self) -> usize {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            broadcast use axiom_nibbles, axiom_slice_len;
+            lemma_rlp_hex_prefix(nibbles(*self.key), false);
+        }
         let mut encoded_key_len = self.key.len() / 2 + 1;
         // For extension nodes the first byte cannot be greater than 0x80.
         if encoded_key_len != 1 {

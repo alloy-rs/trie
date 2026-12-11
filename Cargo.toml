@@ -19,6 +19,7 @@ repository = "https://github.com/alloy-rs/trie"
 exclude = [".github/", "deny.toml", "release.toml", "rustfmt.toml"]
 
 [lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)", "cfg(verus_only)"] }
 missing_debug_implementations = "warn"
 missing_docs = "warn"
 unreachable_pub = "warn"
@@ -71,6 +72,9 @@ smallvec = { version = "1.0", default-features = false, features = [
 ] }
 tracing = { version = "0.1", default-features = false }
 
+# formal verification, see src/verus/mod.rs
+vstd = { version = "=0.0.0-2026-12-06-0432", default-features = false, features = ["alloc"], optional = true }
+
 # serde
 serde = { version = "1.0", default-features = false, features = [
     "derive",
@@ -120,8 +124,13 @@ arbitrary = [
     "nybbles/arbitrary",
 ]
 ethereum = []
+# Enables the Verus annotations. Verify with cargo verus verify --features verus.
+verus = ["dep:vstd"]
 
 [[bench]]
 name = "bench"
 harness = false
 required-features = ["arbitrary"]
+
+[package.metadata.verus]
+verify = true
