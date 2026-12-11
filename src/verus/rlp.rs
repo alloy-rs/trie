@@ -136,6 +136,18 @@ pub assume_specification[ RlpNode::from_rlp ](rlp: &[u8]) -> (r: RlpNode)
         rlp_node_bytes(r) == node_ref(rlp@),
 ;
 
+/// TRUSTED: cloning an `RlpNode` copies it.
+pub assume_specification[ <RlpNode as Clone>::clone ](n: &RlpNode) -> (r: RlpNode)
+    ensures
+        r == *n,
+;
+
+/// TRUSTED: an `RlpNode` derefs to the bytes it holds.
+pub assume_specification[ <RlpNode as core::ops::Deref>::deref ](n: &RlpNode) -> (r: &<RlpNode as core::ops::Deref>::Target)
+    ensures
+        r@ == rlp_node_bytes(*n),
+;
+
 /// The inline storage of a `SmallVec`, declared so Verus accepts its bound.
 #[verifier::external_trait_specification]
 pub trait ExArray {

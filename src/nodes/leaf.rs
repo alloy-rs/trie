@@ -151,6 +151,11 @@ impl Encodable for LeafNodeRef<'_> {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a> LeafNodeRef<'a> {
     /// Creates a new leaf node with the given key and value.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.key == key,
+            r.value == value,
+    ))]
     pub const fn new(key: &'a Nibbles, value: &'a [u8]) -> Self {
         Self { key, value }
     }

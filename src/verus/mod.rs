@@ -20,6 +20,8 @@
 //! [`encode_path_leaf`] and [`RlpNode::from_rlp`]. Keccak-256 is uninterpreted apart from
 //! returning 32 bytes.
 //!
+//! The module is public so that downstream crates verified with Verus can use these specs.
+//!
 //! [`LeafNodeRef`]: crate::nodes::LeafNodeRef
 //! [`ExtensionNodeRef`]: crate::nodes::ExtensionNodeRef
 //! [`encode_path_leaf`]: crate::nodes::encode_path_leaf
@@ -27,5 +29,5 @@
 
 #![allow(unreachable_pub)]
 
-pub(crate) mod mpt;
-pub(crate) mod rlp;
+pub mod mpt;
+pub mod rlp;

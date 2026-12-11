@@ -154,6 +154,11 @@ impl Encodable for ExtensionNodeRef<'_> {
 impl<'a> ExtensionNodeRef<'a> {
     /// Creates a new extension node with the given key and a pointer to the child.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.key == key,
+            r.child == child,
+    ))]
     pub const fn new(key: &'a Nibbles, child: &'a [u8]) -> Self {
         Self { key, child }
     }

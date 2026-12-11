@@ -21,7 +21,8 @@
 extern crate alloc;
 
 #[cfg(verus_keep_ghost)]
-mod verus;
+#[doc(hidden)]
+pub mod verus;
 #[cfg(all(feature = "verus", not(verus_keep_ghost)))]
 use vstd as _;
 
