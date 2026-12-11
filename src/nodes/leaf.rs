@@ -5,6 +5,16 @@ use core::fmt;
 
 #[allow(unused_imports)]
 use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
+use {
+    crate::verus::{
+        mpt::*,
+        rlp::{
+            BufMutSpec, EncodableSpecImpl, axiom_nibbles, axiom_slice_len, nibbles, rlp_node_bytes,
+        },
+    },
+    vstd::prelude::*,
+};
 
 /// A leaf node represents the endpoint or terminal node in the trie. In other words, a leaf node is
 /// where actual values are stored.
@@ -83,6 +93,7 @@ impl LeafNode {
 }
 
 /// Reference to the leaf node. See [LeafNode] from more information.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct LeafNodeRef<'a> {
     /// The key for this leaf node.
     pub key: &'a Nibbles,
@@ -99,30 +110,67 @@ impl fmt::Debug for LeafNodeRef<'_> {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl EncodableSpecImpl for LeafNodeRef<'_> {
+    open spec fn encodable(&self) -> bool {
+        true
+    }
+
+    open spec fn encoding(&self) -> Seq<u8> {
+        leaf_rlp(nibbles(*self.key), self.value@)
+    }
+}
+
+} // verus!
+
 /// Manual implementation of encoding for the leaf node of Merkle Patricia Trie.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Encodable for LeafNodeRef<'_> {
     #[inline]
     fn encode(&self, out: &mut dyn BufMut) {
         Header { list: true, payload_length: self.rlp_payload_length() }.encode(out);
         encode_path_leaf(self.key, true).as_slice().encode(out);
         self.value.encode(out);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert((*final(out)).written() =~= (*old(out)).written() + leaf_rlp(
+                nibbles(*self.key), self.value@,
+            ));
+        }
     }
 
     #[inline]
     fn length(&self) -> usize {
         let payload_length = self.rlp_payload_length();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_rlp_header_len(0xc0, payload_length as nat);
+        }
         payload_length + length_of_length(payload_length)
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a> LeafNodeRef<'a> {
     /// Creates a new leaf node with the given key and value.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.key == key,
+            r.value == value,
+    ))]
     pub const fn new(key: &'a Nibbles, value: &'a [u8]) -> Self {
         Self { key, value }
     }
 
     /// RLP-encodes the node and returns either `rlp(node)` or `rlp(keccak(rlp(node)))`.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            final(rlp)@ == old(rlp)@ + leaf_rlp(nibbles(*self.key), self.value@),
+            rlp_node_bytes(r) == node_ref(final(rlp)@),
+    ))]
     pub fn rlp(&self, rlp: &mut Vec<u8>) -> RlpNode {
         self.encode(rlp);
         RlpNode::from_rlp(rlp)
@@ -130,7 +178,18 @@ impl<'a> LeafNodeRef<'a> {
 
     /// Returns the length of RLP encoded fields of leaf node.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == (rlp_string(hex_prefix(nibbles(*self.key), true)) + rlp_string(self.value@)).len(),
+            r <= isize::MAX + 64,
+    ))]
     fn rlp_payload_length(&self) -> usize {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            broadcast use axiom_nibbles, axiom_slice_len;
+            lemma_rlp_hex_prefix(nibbles(*self.key), true);
+            lemma_rlp_string_len(self.value@);
+        }
         let mut encoded_key_len = self.key.len() / 2 + 1;
         // For leaf nodes the first byte cannot be greater than 0x80.
         if encoded_key_len != 1 {

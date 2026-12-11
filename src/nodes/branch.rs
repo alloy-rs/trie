@@ -6,6 +6,15 @@ use core::{fmt, ops::Range, slice::Iter};
 use alloc::sync::Arc;
 #[allow(unused_imports)]
 use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
+use {
+    crate::verus::{
+        mask::{bit, lemma_popc_below_mono, lemma_popc_below_strict, popc, popc_below},
+        mpt::*,
+        rlp::{BufMutSpec, EncodableSpecImpl, axiom_rlp_node_len, rlp_node_bytes},
+    },
+    vstd::prelude::*,
+};
 
 /// A branch node in an Ethereum Merkle Patricia Trie.
 ///
@@ -100,6 +109,7 @@ impl BranchNode {
 
 /// A reference to [BranchNode] and its state mask.
 /// NOTE: The stack may contain more items that specified in the state mask.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_derive))]
 #[derive(Clone)]
 pub struct BranchNodeRef<'a> {
     /// Reference to the collection of RLP encoded nodes.
@@ -122,36 +132,113 @@ impl fmt::Debug for BranchNodeRef<'_> {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl BranchNodeRef<'_> {
+    /// The stack holds an entry for every child.
+    pub open spec fn well_formed(&self) -> bool {
+        self.stack@.len() >= popc(self.state_mask@)
+    }
+
+    /// The references of the present children in nibble order: the last `popc(state_mask)` stack
+    /// entries.
+    pub open spec fn children_refs(&self) -> Seq<Seq<u8>> {
+        let first = self.stack@.len() - popc(self.state_mask@);
+        Seq::new(popc(self.state_mask@), |k: int| rlp_node_bytes(self.stack@[first + k]))
+    }
+}
+
+impl EncodableSpecImpl for BranchNodeRef<'_> {
+    open spec fn encodable(&self) -> bool {
+        self.well_formed()
+    }
+
+    open spec fn encoding(&self) -> Seq<u8> {
+        branch_rlp(self.state_mask@, self.children_refs())
+    }
+}
+
+} // verus!
+
 /// Implementation of RLP encoding for branch node in Ethereum Merkle Patricia Trie.
 /// Encode it as a 17-element list consisting of 16 slots that correspond to
 /// each child of the node (0-f) and an additional slot for a value.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Encodable for BranchNodeRef<'_> {
     #[inline]
     fn encode(&self, out: &mut dyn BufMut) {
-        Header { list: true, payload_length: self.rlp_payload_length() }.encode(out);
+        let payload_length = self.rlp_payload_length();
+        Header { list: true, payload_length }.encode(out);
 
         // Extend the RLP buffer with the present children
-        for (_, child) in self.children() {
-            if let Some(child) = child {
-                out.put_slice(child);
+        let mut child = self.first_child_index();
+        let mut nibble = 0u8;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                self.well_formed(),
+                nibble <= 16,
+                child == self.stack@.len() - popc(self.state_mask@)
+                    + popc_below(self.state_mask@, nibble as nat),
+                payload_length == branch_slots(self.state_mask@, self.children_refs(), 16).len() + 1,
+                (*out).written() == (*old(out)).written() + rlp_header(0xc0, payload_length as nat)
+                    + branch_slots(self.state_mask@, self.children_refs(), nibble as nat),
+            decreases 16 - nibble,
+        ))]
+        while nibble < 16 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_popc_below_mono(self.state_mask@, nibble as nat, 16);
+            }
+            if self.state_mask.is_bit_set(nibble) {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_popc_below_strict(self.state_mask@, nibble as nat, 16);
+                }
+                // SAFETY: `child` is below `stack.len()`: it is `first_child_index` plus the number
+                // of set bits below `nibble`, which is set (checked by Verus, see `crate::verus`).
+                out.put_slice(unsafe { self.stack.get_unchecked(child) }.as_slice());
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(child < self.stack.len());
+                }
+                child += 1;
             } else {
                 out.put_u8(EMPTY_STRING_CODE);
             }
+            nibble += 1;
         }
 
         out.put_u8(EMPTY_STRING_CODE);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert((*final(out)).written() =~= (*old(out)).written() + branch_rlp(
+                self.state_mask@,
+                self.children_refs(),
+            ));
+        }
     }
 
     #[inline]
     fn length(&self) -> usize {
         let payload_length = self.rlp_payload_length();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_rlp_header_len(0xc0, payload_length as nat);
+        }
         payload_length + length_of_length(payload_length)
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a> BranchNodeRef<'a> {
     /// Create a new branch node from the stack of nodes.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.stack == stack,
+            r.state_mask == state_mask,
+    ))]
     pub const fn new(stack: &'a [RlpNode], state_mask: TrieMask) -> Self {
         Self { stack, state_mask }
     }
@@ -163,12 +250,19 @@ impl<'a> BranchNodeRef<'a> {
     /// If the stack length is less than number of children specified in state mask.
     /// Means that the node is in inconsistent state.
     #[inline]
-    pub fn first_child_index(&self) -> usize {
-        self.stack.len().checked_sub(self.state_mask.count_ones() as usize).unwrap()
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.well_formed(),
+        ensures
+            r == self.stack@.len() - popc(self.state_mask@),
+    ))]
+    pub const fn first_child_index(&self) -> usize {
+        self.stack.len().checked_sub(self.state_mask.len()).unwrap()
     }
 
     /// Returns an iterator over children of the branch node.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_verify(external))]
     pub fn children(&self) -> impl Iterator<Item = (u8, Option<&RlpNode>)> + '_ {
         BranchChildrenIter::new(self)
     }
@@ -176,6 +270,7 @@ impl<'a> BranchNodeRef<'a> {
     /// Given the hash mask of children, return an iterator over stack items
     /// that match the mask.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_verify(external))]
     pub fn child_hashes(&self, hash_mask: TrieMask) -> impl Iterator<Item = B256> + '_ {
         self.children()
             .filter_map(|(i, c)| c.map(|c| (i, c)))
@@ -185,6 +280,13 @@ impl<'a> BranchNodeRef<'a> {
 
     /// RLP-encodes the node and returns either `rlp(node)` or `rlp(keccak(rlp(node)))`.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.well_formed(),
+        ensures
+            final(rlp)@ == old(rlp)@ + branch_rlp(self.state_mask@, self.children_refs()),
+            rlp_node_bytes(r) == node_ref(final(rlp)@),
+    ))]
     pub fn rlp(&self, rlp: &mut Vec<u8>) -> RlpNode {
         self.encode(rlp);
         RlpNode::from_rlp(rlp)
@@ -192,10 +294,46 @@ impl<'a> BranchNodeRef<'a> {
 
     /// Returns the length of RLP encoded fields of branch node.
     #[inline]
-    fn rlp_payload_length(&self) -> usize {
-        let children = &self.stack[self.first_child_index()..];
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.well_formed(),
+        ensures
+            r == branch_slots(self.state_mask@, self.children_refs(), 16).len() + 1,
+            r <= 17 + 33 * 16,
+    ))]
+    const fn rlp_payload_length(&self) -> usize {
+        let first = self.first_child_index();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_popc_below_mono(self.state_mask@, 0, 16);
+        }
         // One byte for each empty child slot and for the empty value.
-        1 + (16 - children.len()) + children.iter().map(|child| child.len()).sum::<usize>()
+        let mut len = 1 + (16 - (self.stack.len() - first));
+        let mut idx = first;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                self.well_formed(),
+                popc(self.state_mask@) <= 16,
+                first == self.stack@.len() - popc(self.state_mask@),
+                first <= idx <= self.stack@.len(),
+                len == 17 - popc(self.state_mask@) + lens_sum(self.children_refs(), (idx - first) as nat),
+                lens_sum(self.children_refs(), (idx - first) as nat) <= 33 * (idx - first),
+            decreases self.stack@.len() - idx,
+        ))]
+        while idx < self.stack.len() {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                broadcast use axiom_rlp_node_len;
+                assert(self.children_refs()[idx - first] == rlp_node_bytes(self.stack@[idx as int]));
+            }
+            len += self.stack[idx].as_slice().len();
+            idx += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_branch_slots_len(self.state_mask@, self.children_refs(), 16);
+        }
+        len
     }
 }
 

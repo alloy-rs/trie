@@ -6,6 +6,11 @@ use alloy_rlp::{Decodable, EMPTY_STRING_CODE, Encodable, Header};
 use core::ops::Range;
 use nybbles::Nibbles;
 use smallvec::SmallVec;
+#[cfg(verus_keep_ghost)]
+use {
+    crate::verus::{mpt::*, rlp::*},
+    vstd::prelude::*,
+};
 
 #[allow(unused_imports)]
 use alloc::vec::Vec;
@@ -243,6 +248,12 @@ pub(crate) fn unpack_path_to_nibbles(first: Option<u8>, rest: &[u8]) -> alloy_rl
 /// assert_eq!(encode_path_leaf(&nibbles, true)[..], [0x3A, 0xBC]);
 /// ```
 #[inline]
+// Trusted by Verus (not yet verified): returns the hex-prefix encoding of the path.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        small_items(r) == hex_prefix(self::nibbles(*nibbles), is_leaf),
+))]
 pub fn encode_path_leaf(nibbles: &Nibbles, is_leaf: bool) -> SmallVec<[u8; 36]> {
     let mut nibbles = *nibbles;
     let len = nibbles.len();
