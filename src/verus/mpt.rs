@@ -5,6 +5,7 @@
 //! is trusted except [`keccak256`], which is left uninterpreted: proofs may use only that it
 //! returns 32 bytes.
 
+use super::mask::{bit, popc_below};
 use vstd::prelude::*;
 
 verus! {
@@ -78,6 +79,33 @@ pub open spec fn leaf_rlp(key: Seq<u8>, value: Seq<u8>) -> Seq<u8> {
 /// An extension node: the hex-prefixed key and the child's reference, already RLP-encoded.
 pub open spec fn extension_rlp(key: Seq<u8>, child: Seq<u8>) -> Seq<u8> {
     rlp_list(rlp_string(hex_prefix(key, false)) + child)
+}
+
+/// The slot for nibble `i` in a branch whose present children have the references `cs`, in
+/// nibble order: the child's reference if bit `i` of `mask` is set, otherwise the empty string.
+pub open spec fn branch_slot(mask: u16, cs: Seq<Seq<u8>>, i: nat) -> Seq<u8> {
+    if bit(mask, i) {
+        cs[popc_below(mask, i) as int]
+    } else {
+        seq![0x80u8]
+    }
+}
+
+/// The slots for the nibbles below `n`, concatenated.
+pub open spec fn branch_slots(mask: u16, cs: Seq<Seq<u8>>, n: nat) -> Seq<u8>
+    decreases n,
+{
+    if n == 0 {
+        Seq::empty()
+    } else {
+        branch_slots(mask, cs, (n - 1) as nat) + branch_slot(mask, cs, (n - 1) as nat)
+    }
+}
+
+/// A branch node: the 16 child slots, then an empty value. `cs` holds the references of the
+/// `popc(mask)` present children, already RLP-encoded, in nibble order.
+pub open spec fn branch_rlp(mask: u16, cs: Seq<Seq<u8>>) -> Seq<u8> {
+    rlp_list(branch_slots(mask, cs, 16) + seq![0x80u8])
 }
 
 /// TRUSTED (uninterpreted): Keccak-256.
@@ -190,6 +218,30 @@ pub proof fn lemma_rlp_hex_prefix(p: Seq<u8>, leaf: bool)
         },
 {
     lemma_hex_prefix(p, leaf);
+}
+
+/// The total length of the first `j` byte strings of `cs`.
+pub open spec fn lens_sum(cs: Seq<Seq<u8>>, j: nat) -> nat
+    decreases j,
+{
+    if j == 0 {
+        0
+    } else {
+        lens_sum(cs, (j - 1) as nat) + cs[j - 1].len()
+    }
+}
+
+/// The branch slots below `n` hold one byte per empty slot plus the present children's references.
+pub proof fn lemma_branch_slots_len(mask: u16, cs: Seq<Seq<u8>>, n: nat)
+    requires
+        n <= 16,
+    ensures
+        branch_slots(mask, cs, n).len() + popc_below(mask, n) == n + lens_sum(cs, popc_below(mask, n)),
+    decreases n,
+{
+    if n > 0 {
+        lemma_branch_slots_len(mask, cs, (n - 1) as nat);
+    }
 }
 
 } // verus!

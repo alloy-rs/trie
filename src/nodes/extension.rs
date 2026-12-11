@@ -116,6 +116,10 @@ impl fmt::Debug for ExtensionNodeRef<'_> {
 verus! {
 
 impl EncodableSpecImpl for ExtensionNodeRef<'_> {
+    open spec fn encodable(&self) -> bool {
+        true
+    }
+
     open spec fn encoding(&self) -> Seq<u8> {
         extension_rlp(nibbles(*self.key), self.child@)
     }

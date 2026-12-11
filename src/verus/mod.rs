@@ -29,5 +29,6 @@
 
 #![allow(unreachable_pub)]
 
+pub mod mask;
 pub mod mpt;
 pub mod rlp;

@@ -40,20 +40,28 @@ impl BufMutSpecImpl for Vec<u8> {
     }
 }
 
-/// RLP encoding: `encode` appends `encoding()` to the buffer, and `length` is its length.
+/// RLP encoding: for a value that is `encodable()`, `encode` appends `encoding()` to the buffer,
+/// and `length` is its length.
 #[verifier::external_trait_specification]
 #[verifier::external_trait_extension(EncodableSpec via EncodableSpecImpl)]
 pub trait ExEncodable {
     type ExternalTraitSpecificationFor: Encodable;
 
+    /// Whether the value can be encoded (an inconsistent value may panic instead).
+    spec fn encodable(&self) -> bool;
+
     spec fn encoding(&self) -> Seq<u8>;
 
     fn encode(&self, out: &mut dyn BufMut)
+        requires
+            self.encodable(),
         ensures
             (*final(out)).written() == (*old(out)).written() + self.encoding(),
     ;
 
     fn length(&self) -> (r: usize)
+        requires
+            self.encodable(),
         ensures
             r == self.encoding().len(),
     ;
@@ -62,6 +70,10 @@ pub trait ExEncodable {
 /// TRUSTED: a byte slice encodes as an RLP string.
 #[verifier::assume_external_impl]
 impl EncodableSpecImpl for [u8] {
+    open spec fn encodable(&self) -> bool {
+        true
+    }
+
     open spec fn encoding(&self) -> Seq<u8> {
         rlp_string(self@)
     }
@@ -70,10 +82,20 @@ impl EncodableSpecImpl for [u8] {
 /// TRUSTED: a reference encodes as what it points to.
 #[verifier::assume_external_impl]
 impl<T: ?Sized + Encodable> EncodableSpecImpl for &T {
+    open spec fn encodable(&self) -> bool {
+        (**self).encodable()
+    }
+
     open spec fn encoding(&self) -> Seq<u8> {
         (**self).encoding()
     }
 }
+
+/// TRUSTED: the RLP encoding of the empty string.
+pub assume_specification[ alloy_rlp::EMPTY_STRING_CODE ] -> (r: u8)
+    ensures
+        r == 0x80,
+;
 
 /// Transparent: an RLP header.
 #[verifier::external_type_specification]
@@ -134,6 +156,19 @@ pub uninterp spec fn rlp_node_bytes(n: RlpNode) -> Seq<u8>;
 pub assume_specification[ RlpNode::from_rlp ](rlp: &[u8]) -> (r: RlpNode)
     ensures
         rlp_node_bytes(r) == node_ref(rlp@),
+;
+
+/// TRUSTED: an `RlpNode` holds at most 33 bytes (an inline node is below 32, a hash reference is
+/// 33).
+pub broadcast axiom fn axiom_rlp_node_len(n: RlpNode)
+    ensures
+        (#[trigger] rlp_node_bytes(n)).len() <= 33,
+;
+
+/// TRUSTED: `RlpNode::as_slice` borrows the bytes it holds.
+pub assume_specification[ RlpNode::as_slice ](n: &RlpNode) -> (r: &[u8])
+    ensures
+        r@ == rlp_node_bytes(*n),
 ;
 
 /// TRUSTED: cloning an `RlpNode` copies it.

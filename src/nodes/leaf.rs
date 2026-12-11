@@ -114,6 +114,10 @@ impl fmt::Debug for LeafNodeRef<'_> {
 verus! {
 
 impl EncodableSpecImpl for LeafNodeRef<'_> {
+    open spec fn encodable(&self) -> bool {
+        true
+    }
+
     open spec fn encoding(&self) -> Seq<u8> {
         leaf_rlp(nibbles(*self.key), self.value@)
     }
