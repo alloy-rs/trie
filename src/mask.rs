@@ -5,6 +5,11 @@ use core::{
 use derive_more::{
     BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Deref, From, Not,
 };
+#[cfg(verus_keep_ghost)]
+use {
+    crate::verus::mask::{bit, lemma_bit_test, lemma_count_ones, lemma_popc_below_mono, popc},
+    vstd::prelude::*,
+};
 
 /// A struct representing a mask of 16 bits, used for Ethereum trie operations.
 ///
@@ -12,6 +17,7 @@ use derive_more::{
 /// absence of certain elements, such as child nodes, within a trie. Masks are usually implemented
 /// as bit vectors, where each bit represents the presence (1) or absence (0) of a corresponding
 /// element.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_derive))]
 #[derive(
     Default,
     Clone,
@@ -40,72 +46,140 @@ impl fmt::Debug for TrieMask {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl View for TrieMask {
+    type V = u16;
+
+    /// The mask's bits.
+    closed spec fn view(&self) -> u16 {
+        self.0
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl TrieMask {
     /// The size of this mask in bits.
     pub const BITS: u32 = u16::BITS;
 
     /// Creates a new `TrieMask` from the given inner value.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r@ == inner))]
     pub const fn new(inner: u16) -> Self {
         Self(inner)
     }
 
     /// Returns the inner value of the `TrieMask`.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == self@))]
     pub const fn get(self) -> u16 {
         self.0
     }
 
     /// Creates a new `TrieMask` from the given nibble.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            nibble < 16,
+        ensures
+            r@ == 1u16 << nibble,
+    ))]
     pub const fn from_nibble(nibble: u8) -> Self {
         Self(1u16 << nibble)
     }
 
     /// Returns `true` if the current `TrieMask` is a subset of `other`.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_verify(external))]
     pub fn is_subset_of(self, other: Self) -> bool {
         self & other == self
     }
 
     /// Returns `true` if a given bit is set in a mask.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            index < 16,
+        ensures
+            r == bit(self@, index as nat),
+    ))]
     pub const fn is_bit_set(self, index: u8) -> bool {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_bit_test(self.0, index);
+        }
         self.0 & (1u16 << index) != 0
     }
 
     /// Returns the number of bits set in the mask.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == popc(self@),
+            r <= 16,
+    ))]
     pub const fn len(self) -> usize {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_count_ones(self.0);
+            lemma_popc_below_mono(self.0, 0, 16);
+        }
         self.0.count_ones() as usize
     }
 
     /// Returns `true` if the mask is empty.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (self@ == 0)))]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
 
     /// Returns the number of bits set in the mask.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == popc(self@),
+            r <= 16,
+    ))]
     pub const fn count_bits(self) -> u8 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_count_ones(self.0);
+            lemma_popc_below_mono(self.0, 0, 16);
+        }
         self.0.count_ones() as u8
     }
 
     /// Returns the index of the first bit set in the mask, or `None` if the mask is empty.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_verify(external))]
     pub const fn first_set_bit_index(self) -> Option<u8> {
         if self.is_empty() { None } else { Some(self.0.trailing_zeros() as u8) }
     }
 
     /// Set bit at a specified index.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            index < 16,
+        ensures
+            final(self)@ == old(self)@ | (1u16 << index),
+    ))]
     pub const fn set_bit(&mut self, index: u8) {
         self.0 |= 1u16 << index;
     }
 
     /// Unset bit at a specified index.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            index < 16,
+        ensures
+            final(self)@ == old(self)@ & !(1u16 << index),
+    ))]
     pub const fn unset_bit(&mut self, index: u8) {
         self.0 &= !(1u16 << index);
     }
@@ -119,6 +193,7 @@ impl TrieMask {
     /// [`is_bit_set`](Self::is_bit_set) for each index, as it directly iterates only the set
     /// bits using bit manipulation.
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_verify(external))]
     pub const fn iter(self) -> TrieMaskIter {
         TrieMaskIter { mask: self.0 }
     }

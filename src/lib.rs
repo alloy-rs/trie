@@ -14,10 +14,17 @@
 #![deny(unused_must_use, rust_2018_idioms)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(not(feature = "std"), no_std)]
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
 #[macro_use]
 #[allow(unused_imports)]
 extern crate alloc;
+
+#[cfg(verus_keep_ghost)]
+#[doc(hidden)]
+pub mod verus;
+#[cfg(all(feature = "verus", not(verus_keep_ghost)))]
+use vstd as _;
 
 pub mod nodes;
 pub use nodes::BranchNodeCompact;
